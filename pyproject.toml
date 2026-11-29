@@ -1,0 +1,61 @@
+[project]
+name = "ibkr-flex-accounting"
+version = "0.1.0"
+description = "Strict, resumable Interactive Brokers Flex Web Service v3 accounting, reconciliation, and market-projection engine"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "benjamin-di" }]
+requires-python = ">=3.11"
+keywords = ["interactive-brokers", "ibkr", "flex", "accounting", "portfolio", "reconciliation", "finance"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Financial and Insurance Industry",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial :: Accounting",
+    "Topic :: Office/Business :: Financial :: Investment",
+]
+dependencies = [
+    "PyYAML>=6,<7",
+]
+
+[project.scripts]
+ibkr-flex = "ibkr_flex_accounting.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/benjamin-di/ibkr-flex-accounting"
+Issues = "https://github.com/benjamin-di/ibkr-flex-accounting/issues"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.14",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ibkr_flex_accounting"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "RUF"]
+ignore = ["S101", "S314", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "E501", "B905"]
