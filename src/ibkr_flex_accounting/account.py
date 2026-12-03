@@ -333,6 +333,23 @@ def parse(
         bond_accruals = None
     broker_accruals = None
     closing_row = next(r for r in rows("EquitySummaryInBase") if date(r.get("reportDate")) == end)
+    gross_cash_long = optional_detail(closing_row, "cashLong")
+    gross_cash_short = optional_detail(closing_row, "cashShort")
+    gross_int_long = optional_detail(closing_row, "interestAccrualsLong")
+    gross_int_short = optional_detail(closing_row, "interestAccrualsShort")
+    equity_summary_base = None
+    if all(v is not None for v in (gross_cash_long, gross_cash_short, gross_int_long, gross_int_short)):
+        if gross_cash_long < 0 or gross_cash_short > 0 or gross_int_long < 0 or gross_int_short > 0:
+            raise ReportingError("Invalid sign in EquitySummaryInBase gross balances")
+        _close(gross_cash_long + gross_cash_short, nav["cash"], "gross cash")
+        _close(gross_int_long + gross_int_short, nav["interestAccruals"], "gross interest accruals")
+        equity_summary_base = dict(
+            cash_long=gross_cash_long,
+            cash_short=gross_cash_short,
+            interest_accruals_long=gross_int_long,
+            interest_accruals_short=gross_int_short,
+            dividend_accruals=nav["dividendAccruals"],
+        )
     reported_bond = optional_detail(closing_row, "bondInterestAccrualsComponent")
     reported_broker = optional_detail(closing_row, "brokerInterestAccrualsComponent")
     split_reported = (
@@ -427,6 +444,7 @@ def parse(
             accruals=details,
             bond_accruals=bond_accruals,
             broker_accruals=broker_accruals,
+            equity_summary_base=equity_summary_base,
             period=period,
             performance=performance,
             controls=controls,
@@ -757,6 +775,7 @@ def value(report: dict, when: dt.date | str, *, quote=None, fx=None, prior: dt.d
             market_issues=list({json.dumps(i, sort_keys=True): i for i in market_issues}.values()),
             broker_accruals=report["broker_accruals"],
             bond_accruals=report["bond_accruals"],
+            equity_summary_base=report.get("equity_summary_base"),
         )
     )
 
@@ -788,6 +807,8 @@ def revision(view: dict, periods: tuple[dict, ...] = ()) -> str:
     if view.get("base_currency") not in (None, "EUR"):
         # EUR omits the field to preserve hash stability for existing EUR publications.
         payload["base_currency"] = view["base_currency"]
+    if view.get("equity_summary_base") is not None:
+        payload["equity_summary_base"] = view["equity_summary_base"]
     payload["price_gaps"] = sorted(view["price_gaps"])
     payload["issues"] = sorted(
         (select(r, ("code", "detail")) for r in view["issues"]),

@@ -83,6 +83,40 @@ class AccountCloses(unittest.TestCase):
         self.assertEqual(result["cash"][1]["settled"], "-5")
         self.assertEqual(result["cash"][1]["collateral"], "100")
         self.assertEqual(view["market_movement"], None)
+        self.assertIsNone(result["equity_summary_base"])
+        self.assertIsNone(view["equity_summary_base"])
+
+    def test_equity_summary_base_gross_balances_validated_and_exposed(self):
+        raw = fixture().replace(
+            b'cash="92" ',
+            b'cash="92" cashLong="100" cashShort="-8" interestAccrualsLong="11" interestAccrualsShort="-3" ',
+        )
+        result = parse(raw)
+        expected = {
+            "cash_long": "100",
+            "cash_short": "-8",
+            "interest_accruals_long": "11",
+            "interest_accruals_short": "-3",
+            "dividend_accruals": "2",
+        }
+        self.assertEqual(result["equity_summary_base"], expected)
+        view = account.value(result, DAY)
+        self.assertEqual(view["equity_summary_base"], expected)
+        self.assertNotEqual(account.revision(view), account.revision(account.value(parse(), DAY)))
+
+        bad_sum = fixture().replace(
+            b'cash="92" ',
+            b'cash="92" cashLong="100" cashShort="-5" interestAccrualsLong="11" interestAccrualsShort="-3" ',
+        )
+        with self.assertRaises(account.ReportingError):
+            parse(bad_sum)
+
+        bad_sign = fixture().replace(
+            b'cash="92" ',
+            b'cash="92" cashLong="100" cashShort="-8" interestAccrualsLong="5" interestAccrualsShort="3" ',
+        )
+        with self.assertRaises(account.ReportingError):
+            parse(bad_sign)
 
     def test_complete_snapshot_owns_positions_despite_uninterpreted_events(self):
         root = ET.fromstring(fixture())

@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0] - 2026-12-03
+
+### Added
+
+- Expose validated gross base-currency `equity_summary_base` (`cash_long`, `cash_short`, `interest_accruals_long`, `interest_accruals_short`, `dividend_accruals`) from `EquitySummaryInBase` in `account.parse()` and `account.value()`, reconciled against `nav["cash"]` and `nav["interestAccruals"]` with strict sign checks.
+
+### Upgrade
+
+- Action required: None (`equity_summary_base` is optional and omitted from `revision()` when absent).
+- Rollback: Compatible with 0.1.0 stores and consumers.
+
 ## [0.1.0] - 2026-11-29
 
 ### Added
