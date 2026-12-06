@@ -87,6 +87,10 @@ ibkr-flex prune --archive ./archive --store store.json
 
 See [docs/flex-query-setup.md](docs/flex-query-setup.md) for the required IBKR Activity Flex Query sections and configuration fields.
 
+## Using with `accounts-library`
+
+`ibkr-flex collect --archive ./archive` writes immutable, content-addressed `YYYY-MM-DD-ibkr-flex-<sha16>.xml` files atomically into `./archive`. Point `accounts-library` at that archive directory via `sources.yaml` (using the `portfolio_flex_export` source) to automatically ingest, index, and track Flex statement coverage per `<FlexStatement accountId="...">` without duplicating collection logic. Running `ibkr-flex prune` afterwards is safe because `accounts-library` copies every ingested XML into its own content-addressed store.
+
 ## Security & safety invariants
 
 - **XXE-safe**: Rejects XML payloads containing `<!DOCTYPE` or `<!ENTITY`.

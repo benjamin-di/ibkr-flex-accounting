@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.1] - 2026-12-06
+
+### Added
+
+- Documented the `--archive` folder contract for integrating `ibkr-flex-accounting` with `accounts-library` (`accounts-library-oss`).
+
+### Upgrade
+
+- Action required: None.
+- Rollback: Compatible with 0.2.0.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added
