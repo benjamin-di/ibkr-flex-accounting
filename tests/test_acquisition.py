@@ -410,6 +410,126 @@ class JournalLifecycle(unittest.TestCase):
             reporting.acknowledge(state, journal, now=NOW + dt.timedelta(minutes=6))
             self.assertNotIn("pending", json.loads(state.read_text()))
 
+    def test_token_error_cooldown_is_truthful_and_cleared_on_token_rotation(self):
+        expired = (
+            b"<FlexStatementResponse><Status>Fail</Status>"
+            b"<ErrorCode>1012</ErrorCode><ErrorMessage>Token has expired.</ErrorMessage></FlexStatementResponse>"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "daily.json"
+            transport = Mock(side_effect=[expired, ACK])
+            with self.assertRaises(reporting.ReportingError) as first:
+                reporting.acquisition(
+                    CONFIG,
+                    state,
+                    root / "raw",
+                    DAY,
+                    (DAY, DAY),
+                    now=NOW,
+                    token="old-token-secret",
+                    transport=transport,
+                    parser=ibkr_account.parse,
+                )
+            self.assertFalse(first.exception.retryable)
+            self.assertEqual(first.exception.code, 1012)
+            journal_text = state.read_text()
+            self.assertNotIn("old-token-secret", journal_text)
+            self.assertIn("token_sha256", json.loads(journal_text)["rejected"])
+
+            # Same dead token inside cooldown: no transport call and no misleading "awaits a fresh scheduled request".
+            with self.assertRaises(reporting.ReportingError) as cooled:
+                reporting.acquisition(
+                    CONFIG,
+                    state,
+                    root / "raw",
+                    DAY,
+                    (DAY, DAY),
+                    now=NOW + dt.timedelta(minutes=15),
+                    token="old-token-secret",
+                    transport=transport,
+                    parser=ibkr_account.parse,
+                )
+            self.assertFalse(cooled.exception.retryable)
+            self.assertEqual(cooled.exception.code, 1012)
+            self.assertNotIn("awaits a fresh", str(cooled.exception))
+            self.assertEqual(transport.call_count, 1)
+
+            # Rotated token bypasses the cooldown immediately and clears rejected once accepted.
+            with self.assertRaises(reporting.ReportingError) as rotated:
+                reporting.acquisition(
+                    CONFIG,
+                    state,
+                    root / "raw",
+                    DAY,
+                    (DAY, DAY),
+                    now=NOW + dt.timedelta(minutes=16),
+                    token="new-token-secret",
+                    transport=transport,
+                    parser=ibkr_account.parse,
+                )
+            self.assertTrue(rotated.exception.retryable)
+            self.assertEqual(transport.call_count, 2)
+            self.assertEqual(transport.call_args_list[1].args[1], "new-token-secret")
+            journal = json.loads(state.read_text())
+            self.assertIn("pending", journal)
+            self.assertNotIn("rejected", journal)
+
+    def test_token_error_during_retrieval_rejects_immediately_and_recovers_on_rotation(self):
+        expired = (
+            b"<FlexStatementResponse><Status>Fail</Status>"
+            b"<ErrorCode>1012</ErrorCode><ErrorMessage>Token has expired.</ErrorMessage></FlexStatementResponse>"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "daily.json"
+            transport = Mock(side_effect=[ACK, expired, ACK])
+            with self.assertRaises(reporting.ReportingError):
+                reporting.acquisition(
+                    CONFIG,
+                    state,
+                    root / "raw",
+                    DAY,
+                    (DAY, DAY),
+                    now=NOW,
+                    token="old-token-secret",
+                    transport=transport,
+                    parser=ibkr_account.parse,
+                )
+            with self.assertRaises(reporting.ReportingError) as failed:
+                reporting.acquisition(
+                    CONFIG,
+                    state,
+                    root / "raw",
+                    DAY,
+                    (DAY, DAY),
+                    now=NOW + dt.timedelta(minutes=2),
+                    token="old-token-secret",
+                    transport=transport,
+                    parser=ibkr_account.parse,
+                )
+            self.assertFalse(failed.exception.retryable)
+            self.assertEqual(failed.exception.code, 1012)
+            journal = json.loads(state.read_text())
+            self.assertNotIn("pending", journal)
+            self.assertEqual(journal["rejected"]["code"], 1012)
+
+            with self.assertRaises(reporting.ReportingError) as rotated:
+                reporting.acquisition(
+                    CONFIG,
+                    state,
+                    root / "raw",
+                    DAY,
+                    (DAY, DAY),
+                    now=NOW + dt.timedelta(minutes=5),
+                    token="new-token-secret",
+                    transport=transport,
+                    parser=ibkr_account.parse,
+                )
+            self.assertTrue(rotated.exception.retryable)
+            self.assertEqual(transport.call_count, 3)
+            self.assertEqual(transport.call_args_list[2].args[:2], ("SendRequest", "new-token-secret"))
+
 
 class Backfill(unittest.TestCase):
     def accepted(self, generated, *, broker_gap=True):

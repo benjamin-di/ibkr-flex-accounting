@@ -22,6 +22,7 @@ from ._io import atomic_write
 
 BASE = "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/"
 RETRY_CODES = {1001, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1018, 1019, 1021}
+TOKEN_ERROR_CODES = {1012, 1015}
 D = Decimal
 TOL = D("0.011")
 MAX_RETRIEVAL_ATTEMPTS = 48  # about 24 hours at the 30-minute backoff cap
@@ -226,18 +227,26 @@ def acquisition(
 
 
 def _acquire(config, state_path, archive, start, end, token, now, transport, parser, state, scope):
+    token_digest = hashlib.sha256(token.encode()).hexdigest()[:16]
     pending = state.get("pending")
     rejected = state.get("rejected")
+    rejected_token = rejected.get("token_sha256") if rejected else None
+    same_token = rejected_token is None or rejected_token == token_digest
     if (
         not pending
         and rejected
         and rejected.get("window") == [str(start), str(end)]
+        and same_token
         and now < dt.datetime.fromisoformat(rejected["retry_after"])
     ):
+        code = rejected.get("code")
+        message = rejected.get("message", "")
+        if code in TOKEN_ERROR_CODES:
+            raise ReportingError(message, retryable=False, code=code)
         raise ReportingError(
-            "Rejected Flex window awaits a fresh scheduled request: " + rejected.get("message", ""),
+            "Rejected Flex window awaits a fresh scheduled request: " + message,
             retryable=rejected.get("retryable", True),
-            code=rejected.get("code"),
+            code=code,
         )
     window_key = str(start) + "/" + str(end)
     last_window_at = state.get("acquired_windows", {}).get(window_key)
@@ -256,6 +265,7 @@ def _acquire(config, state_path, archive, start, end, token, now, transport, par
             message=message,
             retryable=retryable,
             code=code,
+            token_sha256=token_digest,
             attempted_at=now.isoformat(),
             retry_after=(now + dt.timedelta(hours=1)).isoformat(),
         )
@@ -277,6 +287,7 @@ def _acquire(config, state_path, archive, start, end, token, now, transport, par
         if where:
             pending["url"] = where
         state["pending"] = pending
+        state.pop("rejected", None)
         pending["next_attempt"] = (now + dt.timedelta(seconds=60)).isoformat()
         atomic_write(state_path, json.dumps(state))
         raise ReportingError("IBKR Flex report requested; scheduled retry will retrieve it", retryable=True)
@@ -307,6 +318,8 @@ def _acquire(config, state_path, archive, start, end, token, now, transport, par
                 raise ReportingError(
                     "Flex reference expired; scheduled retry will request a replacement", retryable=True
                 ) from None
+            if error.code in TOKEN_ERROR_CODES:
+                reject(str(error), retryable=False, code=error.code)
             if error.retryable or pending["attempts"] < MAX_RETRIEVAL_ATTEMPTS:
                 atomic_write(state_path, json.dumps(state))
                 raise ReportingError("Flex retrieval returned no report yet: " + str(error), retryable=True) from None

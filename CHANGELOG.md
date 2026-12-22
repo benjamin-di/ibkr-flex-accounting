@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.2] - 2026-12-22
+
+### Fixed
+
+- Bound `state["rejected"]` cooldowns to a SHA-256 prefix of the Flex token so rotating `IBKR_FLEX_TOKEN` immediately bypasses the 1-hour cooldown instead of replaying stale rejections.
+- Kept non-retryable token errors (`1012`/`1015`) free of the misleading "Rejected Flex window awaits a fresh scheduled request" cooldown prefix, cleared `rejected` when `SendRequest` succeeds, and rejected `1012`/`1015` immediately during `GetStatement` instead of retrying for 24 hours.
+
+### Upgrade
+
+- Action required: None.
+- Rollback: Compatible with 0.2.1.
+
 ## [0.2.1] - 2026-12-06
 
 ### Added
