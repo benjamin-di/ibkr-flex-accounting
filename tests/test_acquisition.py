@@ -475,6 +475,146 @@ class JournalLifecycle(unittest.TestCase):
             self.assertIn("pending", journal)
             self.assertNotIn("rejected", journal)
 
+    def test_refused_token_is_probed_daily_keeps_its_cause_through_a_lockout_and_recovers_on_rotation(self):
+        def refusal(code, text):
+            return (
+                "<FlexStatementResponse><Status>Fail</Status>"
+                f"<ErrorCode>{code}</ErrorCode><ErrorMessage>{text}</ErrorMessage></FlexStatementResponse>"
+            ).encode()
+
+        expired = refusal(1012, "Token has expired.")
+        locked = refusal(1025, "Too many failed attempts.")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            transport = Mock(side_effect=[expired, locked, ACK])
+
+            def attempt(hours, *, token="old", window=(DAY, DAY)):
+                with self.assertRaises(reporting.ReportingError) as raised:
+                    reporting.acquisition(
+                        CONFIG,
+                        root / "daily.json",
+                        root / "raw",
+                        DAY,
+                        window,
+                        now=NOW + dt.timedelta(hours=hours),
+                        token=token,
+                        transport=transport,
+                        parser=ibkr_account.parse,
+                    )
+                return raised.exception
+
+            attempt(0)
+            # No hourly hammering, and a new day's window does not reopen a refused token.
+            earlier = DAY - dt.timedelta(days=1)
+            for error in (attempt(2), attempt(23), attempt(3, window=(earlier, earlier))):
+                self.assertEqual((error.code, error.retryable), (1012, False))
+            self.assertEqual(transport.call_count, 1)
+            # The daily probe meets the lockout: the expiry is still the reported cause.
+            error = attempt(25)
+            self.assertEqual((transport.call_count, error.code), (2, 1012))
+            self.assertIn("expired", str(error))
+            self.assertEqual(attempt(30).code, 1012)
+            self.assertTrue(attempt(31, token="new").retryable)
+            self.assertEqual(transport.call_count, 3)
+
+    def test_store_is_saved_compactly_and_reads_back_unchanged(self):
+        content = dict(ibkr_account.empty_store(), superseded=[dict(b=[1, 2], a="x y")])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "store.json"
+            ibkr_store.save(path, content)
+            text = path.read_text()
+        self.assertEqual(json.loads(text), content)
+        self.assertEqual(text.count("\n"), 1)
+
+    @staticmethod
+    def refusal(code, text="Refused."):
+        return (
+            "<FlexStatementResponse><Status>Fail</Status>"
+            f"<ErrorCode>{code}</ErrorCode><ErrorMessage>{text}</ErrorMessage></FlexStatementResponse>"
+        ).encode()
+
+    def collect(self, root, transport, *, hours=0, token="old"):
+        config = dict(CONFIG, anchor="2025-12-31")
+        return ibkr_store.collect(
+            ibkr_account.empty_store(),
+            config,
+            root / "state",
+            root / "raw",
+            DAY,
+            token=token,
+            now=NOW + dt.timedelta(hours=hours),
+            transport=transport,
+        )
+
+    def pend(self, root, *lanes, **extra):
+        (root / "state").mkdir(exist_ok=True)
+        (root / "raw").mkdir(exist_ok=True)
+        for lane in lanes:
+            pending = dict(
+                scope=dict(account=CONFIG["account"], query_id=CONFIG["query_id"], query_name=CONFIG["query_name"]),
+                start=str(DAY),
+                end=str(DAY),
+                reference="77",
+                attempts=0,
+                next_attempt=(NOW - dt.timedelta(minutes=1)).isoformat(),
+                **extra,
+            )
+            (root / "state" / f"{lane}.json").write_text(json.dumps(dict(pending=pending)))
+
+    def test_one_refusal_answers_for_every_lane(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            transport = Mock(return_value=self.refusal(1012, "Token has expired."))
+            _, acquired, findings = self.collect(root, transport)
+            self.assertEqual((acquired, transport.call_count), ([], 1))
+            self.assertGreaterEqual(len(findings), 2)
+            self.assertEqual(
+                {(f["code"], f["provider_code"], f["retryable"]) for f in findings}, {("source_rejected", 1012, False)}
+            )
+            self.assertEqual(len({f["lane"] for f in findings}), len(findings))
+
+    def test_a_refusal_met_by_a_later_lane_stops_the_earlier_ones_next_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.pend(root, "daily", "period")
+            transport = Mock(side_effect=[self.refusal(1017), self.refusal(1012, "Token has expired.")])
+            self.collect(root, transport)
+            self.assertEqual(transport.call_count, 2)
+            _, _, findings = self.collect(root, transport, hours=1)
+            self.assertEqual(transport.call_count, 2)
+            self.assertEqual({f["provider_code"] for f in findings}, {1012})
+
+    def test_lockout_of_a_replaced_token_is_short_shared_and_keeps_the_pending_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.collect(root, Mock(return_value=self.refusal(1012)))
+            locked = Mock(return_value=self.refusal(1025, "Too many failed attempts."))
+            _, _, findings = self.collect(root, locked, hours=1, token="new")
+            self.assertEqual(locked.call_count, 1)
+            self.assertEqual({(f["provider_code"], f["retryable"]) for f in findings}, {(1025, True)})
+            accepted = Mock(return_value=ACK)
+            self.collect(root, accepted, hours=2, token="new")
+            self.assertEqual(accepted.call_count, 0)
+            self.collect(root, accepted, hours=3.1, token="new")
+            self.assertGreater(accepted.call_count, 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.pend(root, "daily", "period")
+            self.collect(root, locked)
+            self.assertEqual(locked.call_count, 2)  # one retrieval, not one per lane
+            journal = json.loads((root / "state" / "daily.json").read_text())
+            self.assertEqual((journal["pending"]["reference"], journal["rejected"]["code"]), ("77", 1025))
+
+    def test_an_archived_report_is_still_read_while_the_token_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.pend(root, "period", report_file="saved.xml")
+            (root / "raw" / "saved.xml").write_bytes(fixture())
+            transport = Mock(return_value=self.refusal(1012))
+            store, acquired, _ = self.collect(root, transport)
+            self.assertEqual(transport.call_count, 1)
+            self.assertEqual((len(acquired), len(store["reports"])), (1, 1))
+
     def test_token_error_during_retrieval_rejects_immediately_and_recovers_on_rotation(self):
         expired = (
             b"<FlexStatementResponse><Status>Fail</Status>"

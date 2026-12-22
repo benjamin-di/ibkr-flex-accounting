@@ -23,6 +23,13 @@ from ._io import atomic_write
 BASE = "https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/"
 RETRY_CODES = {1001, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1018, 1019, 1021}
 TOKEN_ERROR_CODES = {1012, 1015}
+# IBKR's temporary answer after too many failed attempts; it hides why the token failed.
+LOCKOUT_CODE = 1025
+REJECTION_COOLDOWN = dt.timedelta(hours=1)
+LOCKOUT_COOLDOWN = dt.timedelta(hours=2)
+# A refused token stays refused until it is replaced, and repeating it causes the lockout. One
+# probe a day still notices a token IBKR has restored; a replaced token is used immediately.
+TOKEN_COOLDOWN = dt.timedelta(hours=24)
 D = Decimal
 TOL = D("0.011")
 MAX_RETRIEVAL_ATTEMPTS = 48  # about 24 hours at the 30-minute backoff cap
@@ -180,6 +187,38 @@ def request(
     return data
 
 
+def _token_digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()[:16]
+
+
+def _token_record(state: dict, token: str) -> dict | None:
+    """This journal's record that IBKR refused the token itself, or locked it out."""
+    record = state.get("rejected") or {}
+    known = record.get("code") in TOKEN_ERROR_CODES | {LOCKOUT_CODE}
+    return record if known and record.get("token_sha256") == _token_digest(token) else None
+
+
+def token_records(state_dir: str | Path, token: str) -> list[dict]:
+    """Token refusals and lockouts in any lane's journal: all lanes share one token."""
+    records = []
+    for path in sorted(Path(state_dir).glob("*.json")):
+        try:
+            record = _token_record(read_journal(path), token)
+        except (OSError, ValueError):
+            continue  # a damaged journal is handled by its own lane
+        if record:
+            records.append(record)
+    return records
+
+
+def _stop_if_refused(records: list[dict], now: dt.datetime) -> None:
+    """Raise the active refusal without touching the network or extending its cooldown."""
+    active = [r for r in records if now < dt.datetime.fromisoformat(r["retry_after"])]
+    if active:
+        record = min(active, key=lambda r: r["code"] not in TOKEN_ERROR_CODES)  # the cause before its symptom
+        raise ReportingError(record["message"], retryable=bool(record.get("retryable")), code=record["code"])
+
+
 def report_file(pending: dict) -> str | None:
     """Archive file name of a retrieved report, resolved against the archive at read time."""
     stored = pending.get("report_file") or pending.get("report_path")
@@ -197,10 +236,13 @@ def acquisition(
     now: dt.datetime | None = None,
     transport=request,
     parser,
+    shared_records: list[dict] | None = None,
 ) -> tuple[dict | None, dict]:
     """Resume a persisted report reference for one exact window; the journal is the only state.
 
     pending -> report_file -> parsed (acknowledged by the caller after publication) | rejected.
+    `shared_records` are the other lanes' `token_records`; a refused token stops network use
+    everywhere, while a report that is already archived is still read.
     """
     now = now or dt.datetime.now(dt.UTC)
     state_path, archive = Path(state_path), Path(archive)
@@ -216,7 +258,8 @@ def acquisition(
         [pending["start"], pending["end"]] if pending and pending.get("scope") == scope else [str(start), str(end)]
     )
     try:
-        return _acquire(config, state_path, archive, start, end, token, now, transport, parser, state, scope)
+        records = [*(shared_records or []), *filter(None, [_token_record(state, token)])]
+        return _acquire(config, state_path, archive, start, end, token, now, transport, parser, state, scope, records)
     except ReportingError as error:
         error.window = effective_window
         raise
@@ -226,8 +269,8 @@ def acquisition(
         raise error from None
 
 
-def _acquire(config, state_path, archive, start, end, token, now, transport, parser, state, scope):
-    token_digest = hashlib.sha256(token.encode()).hexdigest()[:16]
+def _acquire(config, state_path, archive, start, end, token, now, transport, parser, state, scope, records):
+    token_digest = _token_digest(token)
     pending = state.get("pending")
     rejected = state.get("rejected")
     rejected_token = rejected.get("token_sha256") if rejected else None
@@ -241,8 +284,8 @@ def _acquire(config, state_path, archive, start, end, token, now, transport, par
     ):
         code = rejected.get("code")
         message = rejected.get("message", "")
-        if code in TOKEN_ERROR_CODES:
-            raise ReportingError(message, retryable=False, code=code)
+        if code in TOKEN_ERROR_CODES | {LOCKOUT_CODE}:
+            raise ReportingError(message, retryable=bool(rejected.get("retryable")), code=code)
         raise ReportingError(
             "Rejected Flex window awaits a fresh scheduled request: " + message,
             retryable=rejected.get("retryable", True),
@@ -254,11 +297,31 @@ def _acquire(config, state_path, archive, start, end, token, now, transport, par
         return None, state
     if pending and pending.get("scope") != scope:
         pending = None
+    downloaded = pending and report_file(pending) and (archive / report_file(pending)).exists()
+    if not downloaded:
+        _stop_if_refused(records, now)
     if pending and now < dt.datetime.fromisoformat(pending["next_attempt"]):
         raise ReportingError("IBKR Flex report pending; scheduled retry will resume", retryable=True)
 
-    def reject(message, *, retryable=False, code=None):
+    def reject(message, *, retryable=False, code=None, keep_pending=False):
         rejected_window = [pending["start"], pending["end"]] if pending else [str(start), str(end)]
+        if code == LOCKOUT_CODE:
+            recent = [
+                r
+                for r in records
+                if r["code"] in TOKEN_ERROR_CODES
+                and now - dt.datetime.fromisoformat(r["attempted_at"]) < 2 * TOKEN_COOLDOWN
+            ]
+            if recent:  # the lockout follows our own probe of a refused token: keep that cause
+                code, message, keep_pending = recent[-1]["code"], recent[-1]["message"], False
+            retryable = not recent
+        cooldown = (
+            TOKEN_COOLDOWN
+            if code in TOKEN_ERROR_CODES
+            else LOCKOUT_COOLDOWN
+            if code == LOCKOUT_CODE
+            else REJECTION_COOLDOWN
+        )
         state["rejected"] = dict(
             window=rejected_window,
             source=report_file(pending or {}) or "",
@@ -267,9 +330,10 @@ def _acquire(config, state_path, archive, start, end, token, now, transport, par
             code=code,
             token_sha256=token_digest,
             attempted_at=now.isoformat(),
-            retry_after=(now + dt.timedelta(hours=1)).isoformat(),
+            retry_after=(now + cooldown).isoformat(),
         )
-        state.pop("pending", None)
+        if not keep_pending:
+            state.pop("pending", None)
         atomic_write(state_path, json.dumps(state))
         raise ReportingError(message, retryable=retryable, code=code)
 
@@ -320,6 +384,8 @@ def _acquire(config, state_path, archive, start, end, token, now, transport, par
                 ) from None
             if error.code in TOKEN_ERROR_CODES:
                 reject(str(error), retryable=False, code=error.code)
+            if error.code == LOCKOUT_CODE:
+                reject(str(error), code=error.code, keep_pending=True)  # the reference outlives the lockout
             if error.retryable or pending["attempts"] < MAX_RETRIEVAL_ATTEMPTS:
                 atomic_write(state_path, json.dumps(state))
                 raise ReportingError("Flex retrieval returned no report yet: " + str(error), retryable=True) from None

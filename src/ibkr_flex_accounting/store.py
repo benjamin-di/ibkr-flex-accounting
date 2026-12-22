@@ -211,6 +211,7 @@ def collect(
                 now=now,
                 transport=transport,
                 parser=_parser,
+                shared_records=reporting.token_records(state_dir, token),
             )
             if parsed is not None:
                 store = account.merge(store, parsed)
@@ -670,4 +671,5 @@ def income_facts(store: dict, when: dt.date | str) -> dict:
 
 
 def save(path: str | Path, store: dict) -> None:
-    atomic_write(Path(path), json.dumps(store, sort_keys=True, indent=2) + "\n")
+    # Machine-read and rewritten on every run: indentation was over a third of a year's file.
+    atomic_write(Path(path), json.dumps(store, sort_keys=True, separators=(",", ":")) + "\n")

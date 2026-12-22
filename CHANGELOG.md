@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.2.3] - 2026-12-22
+
+### Changed
+
+- `store.save()` writes JSON without indentation, which makes a year's store about 35% smaller. The content is unchanged.
+
+### Fixed
+
+- A token IBKR refuses (`1012`/`1015`) is probed once a day instead of hourly, and the refusal applies to every lane at once. Repeating a refused token led to IBKR's `1025` lockout, which then hid the real cause; the original cause is now kept. A replaced token is used immediately.
+- A `1025` lockout pauses all lanes for two hours and keeps pending report references instead of losing them.
+- Reports already in the archive are still read while the token is refused or locked out.
+
+### Upgrade
+
+- Action required: None.
+- Rollback: Compatible with 0.2.2.
+
 ## [0.2.2] - 2026-12-22
 
 ### Fixed
