@@ -670,6 +670,35 @@ class JournalLifecycle(unittest.TestCase):
             self.assertEqual(transport.call_count, 3)
             self.assertEqual(transport.call_args_list[2].args[:2], ("SendRequest", "new-token-secret"))
 
+    def test_unwritable_state_dir_stops_before_sending_request(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            transport = Mock(return_value=self.refusal(1012, "Token has expired."))
+            with patch.object(reporting, "atomic_write", side_effect=PermissionError("read-only state dir")):
+                _, acquired, findings = self.collect(root, transport)
+            self.assertEqual((acquired, transport.call_count), ([], 0))
+            self.assertGreaterEqual(len(findings), 2)
+            self.assertEqual({(f["code"], f["retryable"]) for f in findings}, {("source_pending", True)})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            blocked_dir = root / "state"
+            blocked_dir.write_text("not a directory")
+            transport = Mock(return_value=self.refusal(1012, "Token has expired."))
+            with self.assertRaises(reporting.ReportingError) as failed:
+                reporting.acquisition(
+                    CONFIG,
+                    blocked_dir / "daily.json",
+                    root / "raw",
+                    DAY,
+                    (DAY, DAY),
+                    now=NOW,
+                    token="old",
+                    transport=transport,
+                    parser=ibkr_account.parse,
+                )
+            self.assertTrue(failed.exception.retryable)
+            self.assertEqual(transport.call_count, 0)
+
 
 class Backfill(unittest.TestCase):
     def accepted(self, generated, *, broker_gap=True):

@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.4] - 2026-12-23
+
+### Fixed
+
+- Check journal writability before issuing `SendRequest` so an unwritable state directory fails retryably without sending repeated requests with a refused token.
+
+### Upgrade
+
+- Action required: None.
+- Rollback: Compatible with 0.2.3.
+
 ## [0.2.3] - 2026-12-22
 
 ### Changed

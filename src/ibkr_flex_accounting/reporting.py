@@ -338,6 +338,7 @@ def _acquire(config, state_path, archive, start, end, token, now, transport, par
         raise ReportingError(message, retryable=retryable, code=code)
 
     if not pending:
+        atomic_write(state_path, json.dumps(state))  # no request whose outcome could not be remembered
         try:
             root = xml(transport("SendRequest", token, scope["query_id"], start=start, end=end), secrets=(token,))
             reference = root.findtext("ReferenceCode")
