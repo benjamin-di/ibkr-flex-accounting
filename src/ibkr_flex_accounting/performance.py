@@ -103,8 +103,12 @@ def parse(statement: ET.Element, period: dict | None, issues: list[dict]) -> dic
             if len(totals) != 1:
                 raise ReportingError("Missing or ambiguous broker performance total")
             total = totals[0]
-            assets = [r for r in rows if r["assetCategory"] and not (name == "mtm" and translation(r))]
-            adjustments = [r for r in rows if r not in assets and r is not total]
+            assets, adjustments = [], []
+            for row in rows:
+                if row["assetCategory"] and not (name == "mtm" and translation(row)):
+                    assets.append(row)
+                elif row is not total:
+                    adjustments.append(row)
             if name == "realized_unrealized":
                 if adjustments:
                     raise ReportingError("Unknown realized/unrealized adjustment")

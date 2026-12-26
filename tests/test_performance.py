@@ -74,6 +74,41 @@ def replaced(rows, description, **changes):
 
 
 class Performance(unittest.TestCase):
+    def test_classification_does_not_compare_every_pair_of_contracts(self):
+        # Count identity comparisons instead of setting a machine-dependent time limit.
+        class Contract(str):
+            comparisons = 0
+            __hash__ = str.__hash__
+
+            def __eq__(self, other):
+                Contract.comparisons += 1
+                return super().__eq__(other)
+
+        count = 64
+        rows = [(("STK", Contract(i), "S", "Stock"), ("0",) * len(MTM)) for i in range(count)]
+        rows.append((("", "", "", "Total P/L"), ("0",) * len(MTM)))
+        issues = []
+        mtm = ibkr_performance.parse(statement(mtm=rows), None, issues)["mtm"]
+        self.assertEqual(issues, [])
+        self.assertEqual(len(mtm["rows"]), count)
+        self.assertLessEqual(Contract.comparisons, count)
+
+    def test_interleaved_rows_keep_section_order_and_distinguish_translation_by_contract(self):
+        label = "P/L on FX Translation"
+        asset = (("STK", "7", "SEVEN", label), MTM_ROWS[0][1])
+        translation = (("STK", "", "", label), ("0",) * len(MTM))
+        mtm = [MTM_ROWS[3], MTM_ROWS[1], MTM_ROWS[-1], translation, asset, MTM_ROWS[2]]
+        fifo = [FIFO_ROWS[1], FIFO_ROWS[-1], (("STK", "", "", label), FIFO_ROWS[0][1])]
+        issues = []
+        result = ibkr_performance.parse(statement(mtm=mtm, fifo=fifo), period(), issues)
+        self.assertEqual(issues, [])
+        self.assertEqual([r["conid"] for r in result["mtm"]["rows"]], ["1029", "7"])
+        self.assertEqual(
+            [r["description"] for r in result["mtm"]["adjustments"]],
+            ["Withholding on Interest", label, "Broker Interest"],
+        )
+        self.assertEqual([r["description"] for r in result["realized_unrealized"]["rows"]], ["USD", label])
+
     def test_rows_adjustments_totals_and_account_bridge(self):
         issues = []
         result = ibkr_performance.parse(statement(), period(), issues)

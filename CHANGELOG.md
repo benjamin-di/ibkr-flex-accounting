@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.6] - 2026-12-26
+
+### Changed
+
+- Parse large Flex statements faster by classifying contract rows and adjustments in a single pass. Rows keep their original order within each group.
+
+### Upgrade
+
+- Action required: none.
+- Rollback: compatible with 0.2.5. The input and output formats are unchanged.
+
 ## [0.2.5] - 2026-12-26
 
 ### Changed
