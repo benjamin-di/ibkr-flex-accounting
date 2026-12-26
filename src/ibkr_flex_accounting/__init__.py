@@ -22,7 +22,7 @@ from .store import (
     superseded,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.2.5"
 
 __all__ = [
     "SCHEMA",

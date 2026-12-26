@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.5] - 2026-12-26
+
+### Changed
+
+- Link the Flex XML quick start to Portfolio Overview for readers who want an Excel workbook and JSON report alongside their other holdings.
+
+### Fixed
+
+- Align the Python package’s `__version__` with the published version.
+
+### Upgrade
+
+- Action required: none.
+- Rollback: compatible with 0.2.4. The parser and stored data formats are unchanged.
+
 ## [0.2.4] - 2026-12-23
 
 ### Fixed

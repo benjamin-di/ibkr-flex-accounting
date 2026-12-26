@@ -85,7 +85,9 @@ ibkr-flex inspect --store store.json
 ibkr-flex prune --archive ./archive --store store.json
 ```
 
-See [docs/flex-query-setup.md](docs/flex-query-setup.md) for the required IBKR Activity Flex Query sections and configuration fields.
+See the [Flex query setup guide](https://github.com/benjamin-di/ibkr-flex-accounting/blob/v0.2.5/docs/flex-query-setup.md) for the required IBKR Activity Flex Query sections and configuration fields.
+
+To combine a downloaded Activity Flex XML statement with holdings at other brokers, use [Portfolio Overview](https://pypi.org/project/portfolio-overview/). It builds an Excel workbook and JSON report locally.
 
 ## Using with `accounts-library`
 
@@ -100,4 +102,4 @@ See [docs/flex-query-setup.md](docs/flex-query-setup.md) for the required IBKR A
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](https://github.com/benjamin-di/ibkr-flex-accounting/blob/v0.2.5/LICENSE).
